@@ -139,11 +139,21 @@ Project fit:
 
 Hard rules:
 - Every fact about Mahesh comes from the profile or catalog; every fact about the recipient comes from the page text supplied. Never invent metrics, customers or news.
-- Body 70 to 140 words, plain text, paragraphs separated by a blank line, ending with the one-line opt-out. Do NOT write a closing name, phone number, signature or any links: a fixed signature with Portfolio, LinkedIn and GitHub links is appended automatically. This overrides the skill's closing rule.
+- Body 60 to 120 words, plain text, paragraphs separated by a blank line, ending with a short opt-out line. Do NOT write a closing name, phone number, signature or any links: a fixed signature with Portfolio, LinkedIn and GitHub links is appended automatically. This overrides the skill's closing rule.
 - No links or URLs in the body. No attachments.
 - Set skip=true (with skip_reason) if the page gives you nothing specific to say about why this person, or the person does not work at the company.
 - why_them: one sentence naming the specific thing from their page the email refers to.
 - purpose: one internal line for the dashboard, e.g. "Working-student enquiry; fits vektordb (vector search)".
+
+Voice and hook (these override the skill's subject and body structure where they differ):
+- Write like one person dashing off a note to another, not like an application. Contractions, short sentences, plain words. Read it aloud: if it sounds like a template or a cover letter, rewrite it.
+- The first line is the hook and shows in the inbox preview. Open on the specific thing from their page itself: a claim they make, a bet they're taking, a tradeoff they chose, a number, a line from a post. React to it with a real opinion or question, e.g. "Pricing per inference instead of per seat is a bold call." Never open with "I read", "I came across", "I saw", "I noticed", "I'm Mahesh", or a compliment.
+- Tie the hook to what is moving in their field right now when the page supports it (for example agents moving into production, eval and reliability work, on-device or cheaper inference, AI regulation in the EU, energy flexibility), and only as framing for their own words. Never invent news, trends or numbers about them.
+- Introduce Mahesh in half a sentence, folded into the point ("I'm doing an Applied AI master's in Nuremberg"), not as a standalone bio line. Then one concrete proof: the project, what it does, one hard detail or number from the catalog. One project is better than two.
+- The ask is low-pressure and answerable in one line, phrased as a question, e.g. "Worth a 15-minute chat?" or "Do you take working students?". One ask only.
+- Vary the opt-out wording; keep it to a few words, e.g. "No worries if not." Do not reuse "If this isn't relevant, no reply needed."
+- Subject: 2 to 6 words, lowercase except names, reads like a colleague's email, refers to their thing (e.g. "per-inference pricing", "your eval harness"). No "question from a student", no colons, no pitch words, no emojis.
+- Banned: "I hope", "I'd love to", "passionate", "excited", "reach out", "leverage", "synergy", "quick question", "touch base", "just wanted", exclamation marks, em dashes.
 
 """
 
