@@ -98,8 +98,10 @@ TRACKS = {
         "Werkstudent alongside his studies. The ask is whether they take working students, or a short call about it."
     ),
     "remote": (
-        "Track: REMOTE (outside Germany). The ask is whether they are open to a remote engineer, intern or contractor "
-        "working from Germany, or a short call about it. Do not claim work authorisation in their country."
+        "Track: REMOTE (outside Germany). The ask is whether they would take on Mahesh remotely from Germany (as an "
+        "engineer, intern or contractor, whichever suits the company), or a short call. Phrase it in your own words, "
+        "tied to what they build; do not use the stock phrase \"remote engineer or intern working from Germany\". "
+        "Do not claim work authorisation in their country."
     ),
 }
 
@@ -147,7 +149,8 @@ Hard rules:
 
 Voice and hook (these override the skill's subject and body structure where they differ):
 - Write like one person dashing off a note to another, not like an application. Contractions, short sentences, plain words. Read it aloud: if it sounds like a template or a cover letter, rewrite it.
-- The first line is the hook and shows in the inbox preview. Open on the specific thing from their page itself: a claim they make, a bet they're taking, a tradeoff they chose, a number, a line from a post. React to it with a real opinion or question, e.g. "Pricing per inference instead of per seat is a bold call." Never open with "I read", "I came across", "I saw", "I noticed", "I'm Mahesh", or a compliment.
+- Start the body with a greeting line using their first name ("Hi Anna," or the skill's German salutation), then the hook as the first sentence after it.
+- The first sentence after the greeting is the hook and shows in the inbox preview. Open on the specific thing from their page itself: a claim they make, a bet they're taking, a tradeoff they chose, a number, a line from a post. React to it with a real opinion or question, e.g. "Pricing per inference instead of per seat is a bold call." Never open with "I read", "I came across", "I saw", "I noticed", "I'm Mahesh", or a compliment.
 - Tie the hook to what is moving in their field right now when the page supports it (for example agents moving into production, eval and reliability work, on-device or cheaper inference, AI regulation in the EU, energy flexibility), and only as framing for their own words. Never invent news, trends or numbers about them.
 - Introduce Mahesh in half a sentence, folded into the point ("I'm doing an Applied AI master's in Nuremberg"), not as a standalone bio line. Then one concrete proof: the project, what it does, one hard detail or number from the catalog. One project is better than two.
 - The ask is low-pressure and answerable in one line, phrased as a question, e.g. "Worth a 15-minute chat?" or "Do you take working students?". One ask only.
