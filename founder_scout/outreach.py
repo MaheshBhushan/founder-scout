@@ -313,11 +313,19 @@ class Outreacher:
         """Founders that could still be booked: free slots left today (UTC), as a rough count for the UI."""
         return max(0, self.daily_limit - self.scheduled_today())
 
+    # A failed founder is retried, but only after ERROR_RETRY_HOURS and behind everyone
+    # untried: one broken page must not take the first slot of every 30-minute run (and
+    # post the same Discord error each time).
+    ERROR_RETRY_HOURS = 6
     PENDING = ("FROM founders f LEFT JOIN outreach o ON o.founder_id=f.id "
-               "WHERE f.email != '' AND f.email_source != '' AND (o.founder_id IS NULL OR o.decision='error')")
+               "WHERE f.email != '' AND f.email_source != '' AND (o.founder_id IS NULL OR "
+               f"(o.decision='error' AND o.at < strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-{ERROR_RETRY_HOURS} hours')))")
 
     def pending(self, limit: int) -> list[Founder]:
-        rows = self.store.db.execute(f"SELECT f.* {self.PENDING} ORDER BY f.email_type='personal' DESC, f.id DESC LIMIT ?", (limit,))
+        rows = self.store.db.execute(
+            f"SELECT f.* {self.PENDING} ORDER BY o.founder_id IS NOT NULL, f.email_type='personal' DESC, f.id DESC LIMIT ?",
+            (limit,),
+        )
         return [Store._row(r) for r in rows]
 
     def backlog(self) -> int:

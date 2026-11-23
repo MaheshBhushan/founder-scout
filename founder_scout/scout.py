@@ -362,15 +362,16 @@ class Scout:
         await self.http.aclose()
 
     async def _firecrawl(self, path: str, body: dict) -> dict:
-        """POST to Firecrawl, retrying with backoff when rate limited."""
+        """POST to Firecrawl, retrying with backoff when rate limited or on a server error."""
         for attempt in range(5):
             async with self.fc_slots:
                 r = await self.http.post(f"{FIRECRAWL}/{path}", headers={"Authorization": f"Bearer {self.s.firecrawl_key}"}, json=body)
-            if r.status_code != 429 or attempt == 4:
+            server_error = r.status_code >= 500 and attempt < 2  # transient, but a page that always fails must not burn 5 calls
+            if (r.status_code != 429 and not server_error) or attempt == 4:
                 r.raise_for_status()
                 return r.json()
             wait = float(r.headers.get("retry-after") or 0) or 5 * 2 ** attempt
-            self.log(f"firecrawl rate limited, retrying in {wait:.0f}s")
+            self.log(f"firecrawl {'rate limited' if r.status_code == 429 else f'returned {r.status_code}'}, retrying in {wait:.0f}s")
             await asyncio.sleep(min(wait, 60))
         return {}
 
@@ -388,39 +389,52 @@ class Scout:
         r.raise_for_status()
         return [x["url"] for x in r.json().get("results", []) if x.get("url")]
 
-    async def fetch_text(self, url: str) -> str:
-        """Fetch a page directly, at no Firecrawl cost. Returns "" when the page needs a real browser."""
+    async def fetch_text(self, url: str) -> str | None:
+        """Fetch a page directly, at no Firecrawl cost.
+
+        Returns the page text ("" for a page with no readable text, e.g. one that needs a
+        real browser), or None when the page could not be fetched as HTML at all.
+        """
         try:
             for _ in range(5):
                 # Scraped pages supply these URLs, so never let one reach a private address.
                 if not await is_public(url):
-                    return ""
+                    return None
                 r = await self.http.get(url, headers={"user-agent": BROWSER_UA}, timeout=20)
                 if not r.is_redirect:
                     break
                 url = urljoin(url, r.headers.get("location", ""))
             else:
-                return ""
+                return None
         except (httpx.HTTPError, OSError, ValueError):
-            return ""
+            return None
         if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
-            return ""
+            return None
         return html_text(r.text)
 
     async def scrape(self, url: str, extract: bool, need: str = "") -> dict:
         """Page text as "markdown", plus extracted "json" when extract is set.
 
         Plain-text reads try a direct fetch first and pay for Firecrawl only when the page
-        is empty without JavaScript or lacks the address in ``need``.
+        is empty without JavaScript or lacks the address in ``need``. When Firecrawl then
+        fails with a server error (it does on parked and broken sites), the direct fetch is
+        the answer: the page was reachable, and what it says is all there is.
         """
         formats: list = ["markdown"]
+        text: str | None = None
         if extract:
             formats.append({"type": "json", "prompt": PROFILE_PROMPT, "schema": PROFILE_SCHEMA})
         else:
             text = await self.fetch_text(url)
-            if len(text) >= 200 and (not need or need in page_emails(text)):
+            if text and len(text) >= 200 and (not need or need in page_emails(text)):
                 return {"markdown": text}
-        data = await self._firecrawl("scrape", {"url": url, "formats": formats, "onlyMainContent": False, "timeout": 60000})
+        try:
+            data = await self._firecrawl("scrape", {"url": url, "formats": formats, "onlyMainContent": False, "timeout": 60000})
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code >= 500 and text is not None:
+                self.log(f"firecrawl could not scrape {url} ({e.response.status_code}); using the direct fetch")
+                return {"markdown": text}
+            raise
         return data.get("data", {})
 
     # ---------- pipeline ----------
