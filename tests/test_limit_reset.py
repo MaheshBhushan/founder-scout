@@ -23,3 +23,9 @@ def test_reset_with_date():
 def test_unparseable_limit_waits_an_hour_and_other_errors_are_ignored():
     assert limit_reset("claude exited 1: usage limit reached", NOW) == datetime(2026, 10, 23, 14, 54, tzinfo=timezone.utc)
     assert limit_reset("tracker HTTP 500: boom", NOW) is None
+
+
+def test_expired_login_is_not_a_usage_limit():
+    reason = ("claude exited 1: Failed to authenticate: this login reached its time limit and cannot be renewed. "
+              "Run `claude auth login` to sign in again")
+    assert limit_reset(reason, NOW) is None

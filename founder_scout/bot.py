@@ -45,6 +45,7 @@ DECISION_LABEL = {
     "queued": ("scheduled", 0x2ECC71), "preview": ("preview, not sent", 0x3498DB), "draft_requested": ("saved as draft", 0xF1C40F),
     "missing_evidence": ("draft: address not verified", 0xF1C40F), "auto_send_off": ("draft: auto-send off", 0xF1C40F),
     "cancelled": ("cancelled, not sent", 0x95A5A6), "already_contacted": ("already contacted", 0x95A5A6), "skipped": ("skipped", 0x95A5A6), "error": ("error", 0xE74C3C),
+    "login_required": ("Claude login expired; outreach waits, founder kept pending", 0xE74C3C),
 }
 
 

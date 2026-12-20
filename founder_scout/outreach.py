@@ -223,6 +223,16 @@ class Result:
     tz: str = ""
 
 
+# Messages claude prints when its login expired or is missing. These are not usage limits:
+# 'this login reached its time limit' contains "limit" but never resets on its own.
+LOGIN_MARKERS = ("Failed to authenticate", "Not logged in", "claude auth login", "setup-token")
+
+
+def login_failed(reason: str) -> bool:
+    """True when claude failed because it needs a new login."""
+    return "claude" in reason and any(m in reason for m in LOGIN_MARKERS)
+
+
 RESET_RE = re.compile(r"resets (?:(\w{3} \d{1,2}),? )?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([^)]+)\)", re.I)
 
 
@@ -231,7 +241,7 @@ def limit_reset(reason: str, now: datetime | None = None) -> datetime | None:
 
     None when the reason is not a usage limit. An unparseable reset time falls back to one hour.
     """
-    if "claude" not in reason or "limit" not in reason:
+    if "claude" not in reason or "limit" not in reason or login_failed(reason):
         return None
     now = now or datetime.now(timezone.utc)
     m = RESET_RE.search(reason)
@@ -483,6 +493,11 @@ class Outreacher:
                 result.decision, result.url = await self.post(payload)
         except (httpx.HTTPError, RuntimeError, json.JSONDecodeError, sqlite3.Error) as e:
             result = Result(f, track_for(f), "error", str(e)[:300])
+            if login_failed(result.reason):
+                # Not the founder's fault: record nothing, so they stay pending at the head of the queue.
+                result.decision = "login_required"
+                self.log(f"outreach {f.name} <{f.email}>: claude login required; founder kept pending")
+                return result
         if not dry_run:
             self.record(result)
         when = f" at {datetime.fromisoformat(result.send_at).astimezone(ZoneInfo(tz)):%a %H:%M} {tz}" if result.send_at else ""
@@ -499,6 +514,14 @@ class Outreacher:
             if r.decision == "deferred":
                 self.log(f"outreach paused: {r.reason}; {self.backlog()} founders wait for free slots")
                 break
+            if r.decision == "login_required":
+                # Report it once; later runs stay quiet until a draft succeeds again.
+                if not self.store.get("outreach_login_required"):
+                    self.store.set("outreach_login_required", r.reason)
+                    results.append(r)
+                break
+            if r.decision in ("queued", "draft_requested") and self.store.get("outreach_login_required"):
+                self.store.set("outreach_login_required", "")
             results.append(r)
             reset = limit_reset(r.reason) if r.decision == "error" else None
             if reset:
