@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#12695f"/>
+      <stop offset="1" stop-color="#07312f"/>
+    </linearGradient>
+    <clipPath id="lens"><circle cx="462" cy="462" r="272"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- magnifier handle -->
+  <path d="M668 668 726 726" stroke="#f4f6ff" stroke-width="56"/>
+  <path d="M728 728 814 814" stroke="#ff8a3d" stroke-width="104" stroke-linecap="round"/>
+  <!-- lens -->
+  <circle cx="462" cy="462" r="296" fill="#ffe3a6" stroke="#f4f6ff" stroke-width="48"/>
+  <g clip-path="url(#lens)">
+    <!-- shirt -->
+    <path d="M222 780C222 624 320 574 462 574S702 624 702 780Z" fill="#1f8a70"/>
+    <!-- head -->
+    <rect x="422" y="520" width="80" height="90" fill="#d9935f"/>
+    <circle cx="462" cy="462" r="98" fill="#f0b07c"/>
+    <circle cx="426" cy="468" r="13" fill="#07312f"/>
+    <circle cx="498" cy="468" r="13" fill="#07312f"/>
+    <path d="M430 506Q462 534 494 506" fill="none" stroke="#07312f" stroke-width="12" stroke-linecap="round"/>
+    <!-- neckerchief -->
+    <path d="M366 578Q462 622 558 578L486 652 512 740H412L438 652Z" fill="#ff5a5f"/>
+    <circle cx="462" cy="648" r="26" fill="#ffc53d"/>
+  </g>
+  <!-- campaign hat -->
+  <path d="M352 404C356 300 394 246 430 254Q462 280 494 254C530 246 568 300 572 404Z" fill="#8a5a33"/>
+  <path d="M352 404Q353 376 357 354H567Q571 376 572 404Z" fill="#ffc53d"/>
+  <rect x="264" y="390" width="396" height="44" rx="22" fill="#6f4526"/>
+</svg>
