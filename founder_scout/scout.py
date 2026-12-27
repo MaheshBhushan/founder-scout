@@ -305,6 +305,11 @@ class _VisibleText(HTMLParser):
             self.out.append(data)
 
 
+# A page's text and addresses sit in its first megabytes; anything past this is an oversized
+# document that must not be held in memory three at a time.
+MAX_PAGE_BYTES = 5 * 1024 * 1024
+
+
 def html_text(html: str) -> str:
     """Visible text of an HTML page, with mailto: addresses written out."""
     p = _VisibleText()
@@ -400,17 +405,30 @@ class Scout:
                 # Scraped pages supply these URLs, so never let one reach a private address.
                 if not await is_public(url):
                     return None
-                r = await self.http.get(url, headers={"user-agent": BROWSER_UA}, timeout=20)
-                if not r.is_redirect:
-                    break
-                url = urljoin(url, r.headers.get("location", ""))
+                # Stream, so a redirect, an error or a non-HTML file (PDF, archive, video) is
+                # dropped on its headers instead of being downloaded into memory first.
+                async with self.http.stream("GET", url, headers={"user-agent": BROWSER_UA}, timeout=20) as r:
+                    if r.is_redirect:
+                        url = urljoin(url, r.headers.get("location", ""))
+                        continue
+                    if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
+                        return None
+                    body = bytearray()
+                    async for chunk in r.aiter_bytes():
+                        body += chunk
+                        if len(body) >= MAX_PAGE_BYTES:
+                            break
+                    encoding = r.charset_encoding or "utf-8"
+                break
             else:
                 return None
         except (httpx.HTTPError, OSError, ValueError):
             return None
-        if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
-            return None
-        return html_text(r.text)
+        try:
+            html = body.decode(encoding, "replace")
+        except LookupError:
+            html = body.decode("utf-8", "replace")
+        return html_text(html)
 
     async def scrape(self, url: str, extract: bool, need: str = "") -> dict:
         """Page text as "markdown", plus extracted "json" when extract is set.
