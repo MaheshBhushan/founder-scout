@@ -45,19 +45,29 @@ PLACEHOLDER_NAME = re.compile(r"\b(not|unknown|mentioned|n/a|none|founder|team|a
 AGGREGATOR_NAMES = {"indiehackers", "producthunt", "ycombinator", "wellfound", "angellist", "crunchbase", "github", "medium", "substack"}
 
 SECTORS = ["AI", "fintech", "climate tech", "healthtech", "developer tools", "SaaS", "robotics", "edtech", "biotech", "e-commerce", "cybersecurity", "mobility"]
-# Automatic runs work through these tiers in order: Germany, rest of Europe, rest of the world.
-REGION_TIERS = [
-    ["Berlin", "Munich", "Hamburg", "Frankfurt", "Cologne", "Stuttgart", "Düsseldorf", "Leipzig", "Karlsruhe", "Dresden", "Aachen", "Nuremberg"],
-    ["London", "Paris", "Amsterdam", "Stockholm", "Copenhagen", "Helsinki", "Oslo", "Zurich", "Vienna", "Madrid", "Barcelona", "Lisbon",
-     "Milan", "Dublin", "Warsaw", "Prague", "Tallinn", "Brussels"],
-    ["San Francisco", "New York", "Boston", "Austin", "Toronto", "Bangalore", "Singapore", "Tel Aviv", "Dubai", "Lagos", "Nairobi",
-     "Cape Town", "São Paulo", "Mexico City", "Sydney", "Tokyo", "Seoul", "Jakarta"],
-]
-# Within a tier, each pass covers every city with one sector, so consecutive runs change city.
-_TIER_PAIRS = [[(sector, city) for sector in SECTORS for city in tier] for tier in REGION_TIERS]
-# Consecutive runs alternate Germany, rest of Europe, rest of world, so every region gets steady coverage.
-# Shorter tiers repeat until the longest one has had a full pass.
-ROTATION = [pairs[k % len(pairs)] for k in range(max(map(len, _TIER_PAIRS))) for pairs in _TIER_PAIRS]
+# Cities that automatic runs search. Places outside these regions are reached only by a manual run.
+REGIONS = {
+    "Bay Area": ["San Francisco", "Silicon Valley", "Palo Alto", "Mountain View", "Menlo Park", "Berkeley", "San Jose", "Oakland"],
+    "Germany": ["Berlin", "Munich", "Hamburg", "Frankfurt", "Cologne", "Stuttgart", "Düsseldorf", "Leipzig", "Karlsruhe", "Dresden", "Aachen", "Nuremberg"],
+    "India": ["Bangalore", "Hyderabad", "Mumbai", "Delhi", "Pune", "Chennai", "Gurugram", "Noida", "Kolkata", "Ahmedabad", "Kochi", "Jaipur"],
+    "Europe": ["London", "Paris", "Amsterdam", "Stockholm", "Copenhagen", "Helsinki", "Oslo", "Zurich", "Vienna", "Madrid", "Barcelona", "Lisbon",
+               "Milan", "Dublin", "Warsaw", "Prague", "Tallinn", "Brussels"],
+}
+# Order in which waiting contacts get an email; anywhere else ("Other") comes last.
+REGION_RANK = {"Bay Area": 0, "Germany": 1, "India": 1, "Europe": 2, "Other": 3}
+# One cycle of automatic runs: half go to the Bay Area, the rest are split evenly.
+RUN_CYCLE = ("Bay Area", "Germany", "Bay Area", "India", "Bay Area", "Europe")
+
+
+def build_rotation() -> list[tuple[str, str, str]]:
+    """(region, sector, city) per run. Each pass over a region covers every city with one sector."""
+    pairs = {r: [(r, sector, city) for sector in SECTORS for city in cities] for r, cities in REGIONS.items()}
+    turns = {r: itertools.cycle(p) for r, p in pairs.items()}
+    # Shorter regions repeat until the longest one has had a full pass.
+    return [next(turns[r]) for _ in range(max(map(len, pairs.values()))) for r in RUN_CYCLE]
+
+
+ROTATION = build_rotation()
 
 # Query templates per source. {topic} is the user query or a sector, {region} a city.
 FIRECRAWL_TEMPLATES = [
@@ -551,12 +561,20 @@ class Scout:
             if all(f.email for f in founders):
                 return
 
+    def next_target(self, full: set[str] = frozenset()) -> tuple[str, str] | None:
+        """Take the next (sector, city) of the rotation, passing over regions in ``full``. None when all are full."""
+        start = int(self.store.get("rotation_index", "0"))
+        for i in range(start, start + len(RUN_CYCLE)):
+            region, topic, city = ROTATION[i % len(ROTATION)]
+            if region not in full:
+                self.store.set("rotation_index", str((i + 1) % len(ROTATION)))
+                return topic, city
+        return None
+
     async def run(self, topic: str | None = None, region: str | None = None, max_pages: int | None = None) -> list[Founder]:
         """Discover and extract founders. Returns only founders new to the database."""
         if not topic:
-            i = int(self.store.get("rotation_index", "0")) % len(ROTATION)
-            topic, region = ROTATION[i]
-            self.store.set("rotation_index", str(i + 1))
+            topic, region = self.next_target()
         region = region or ""
         budget = max_pages or self.s.max_pages
         self.log(f"scouting topic={topic!r} region={region!r} pages={budget}")

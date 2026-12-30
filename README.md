@@ -42,6 +42,7 @@ The bot never sends an LLM-drafted email without a human reading it first. Batch
 - **Fit:** the draft cites one or two catalog projects that overlap with what the company builds. When none fit honestly, it falls back to a curiosity-led email about learning a field from first principles.
 - **Checks:** before drafting, the bot re-fetches the page the address came from and skips the founder if the address is gone. The tracker refuses to auto-send without that page excerpt and never emails an address twice.
 - **Schedule:** each email is booked into the recipient's weekday morning, 08:00 to 11:00 in their time zone (worked out from their location, else their domain, else Berlin), in 5-minute slots, up to 3 days ahead. The tailor tracker sends it when the slot arrives, at least 4 minutes after the previous scheduled email.
+- **Order:** Bay Area contacts first, then Germany and India with equal rank, then the rest of Europe, then everyone else, including contacts with an unknown location. Within a rank, personal addresses come first, then the newest contacts.
 - **Limits:** `OUTREACH_DAILY_LIMIT` (default 30) emails per day, inside the tracker's shared cap of 40.
 
 | Command | Effect |
@@ -163,7 +164,7 @@ The request goes only to `POST /api/outreach`, with
 
 ## Automatic runs
 
-Each automatic run takes the next sector and city pair from a fixed rotation. Consecutive runs alternate between 12 German cities, 18 other European cities, and 18 cities outside Europe (US, UK, India, Singapore and others), so each region gets one run in three. Germany has fewer cities, so its pairs repeat more often. The position is stored in the database, so a restart continues where the last run stopped. `uv run founder-scout next 10` prints the upcoming pairs.
+Each automatic run takes the next sector and city pair from a fixed rotation. Half of the runs search the San Francisco Bay Area. Germany, India and the rest of Europe share the other half equally. Other places are searched only by `/scout`. The position is stored in the database, so a restart continues where the last run stopped. `uv run founder-scout next 10` prints the upcoming pairs.
 
 ## Running as a service
 
@@ -203,7 +204,7 @@ Each scraped page costs about 5 Firecrawl credits with JSON extraction, and each
 
 Company-site checks and the outreach re-fetch read the page directly at no cost. They fall back to Firecrawl (1 credit) only when the page is empty without JavaScript or the direct read does not show the address.
 
-While auto-outreach is on, automatic scouting pauses once `SCOUT_BACKLOG_LIMIT` (default 200) founders with an address wait for an email, because outreach sends at most `OUTREACH_DAILY_LIMIT` a day and more scouting would only grow the queue. Scouting resumes by itself when the queue drops below the limit. `/scout` always runs. Set the limit to 0 to scout regardless.
+While auto-outreach is on, automatic scouting passes over a region once `SCOUT_BACKLOG_LIMIT` (default 200) of its founders with an address wait for an email, because outreach sends at most `OUTREACH_DAILY_LIMIT` a day and more scouting would only grow the queue. The region rejoins by itself when its queue drops below the limit. `/scout` always runs. Set the limit to 0 to scout regardless.
 
 ## Data protection
 

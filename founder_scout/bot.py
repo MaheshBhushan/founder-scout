@@ -147,7 +147,7 @@ class FounderBot(discord.Client):
         # and queue them in morning send slots. Off unless someone turns it on.
         self.outreach_auto = self.store.get("outreach_auto", "false") == "true"
         # Scouting costs Firecrawl credits; outreach sends at most daily_limit a day. Automatic runs
-        # pause while this many addresses already wait for an email. 0 scouts regardless.
+        # pass over a region while this many of its addresses already wait for an email. 0 scouts regardless.
         self.backlog_limit = int(os.environ.get("SCOUT_BACKLOG_LIMIT", "200"))
         self.retry_task: asyncio.Task | None = None
         self._register()
@@ -231,11 +231,14 @@ class FounderBot(discord.Client):
             return
         try:
             channel = self.get_channel(self.channel_id) or await self.fetch_channel(self.channel_id)
-            backlog = self.outreach.backlog() if self.outreach_auto else 0
-            if 0 < self.backlog_limit <= backlog:
-                log.info("scouting skipped: %s founders already wait for outreach (SCOUT_BACKLOG_LIMIT=%s)", backlog, self.backlog_limit)
+            backlog = self.outreach.backlog() if self.outreach_auto else {}
+            full = {r for r, n in backlog.items() if 0 < self.backlog_limit <= n}
+            target = self.scout.next_target(full)
+            log.info("waiting for outreach: %s (SCOUT_BACKLOG_LIMIT=%s per region)", dict(backlog), self.backlog_limit)
+            if target:
+                await self.scout_and_post(channel, *target, None)
             else:
-                await self.scout_and_post(channel, None, None, None)
+                log.info("scouting skipped: every region is at its limit")
             # Work through every founder not yet emailed, so a restart never strands a run's founders.
             if self.outreach_auto and self.outreach.pending(1):
                 await self.outreach_and_post(channel)

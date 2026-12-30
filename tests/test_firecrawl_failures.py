@@ -65,7 +65,7 @@ class ErrorRetryTest(unittest.TestCase):
             store.db.execute(insert, (ids["F1"], "2999-01-01T00:00:00+00:00"))  # failed just now: wait
             store.db.commit()
             self.assertEqual([f.name for f in out.pending(10)], ["F0", "F2"])
-            self.assertEqual(out.backlog(), 2)
+            self.assertEqual(out.backlog().total(), 2)
 
 
 if __name__ == "__main__":

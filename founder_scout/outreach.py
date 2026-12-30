@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .scout import REGION_TIERS, Founder, Scout, Store, domain, page_emails
+from .scout import REGION_RANK, REGIONS, Founder, Scout, Store, domain, page_emails
 
 SKILL_DIR = Path.home() / ".claude" / "skills" / "outreach"
 REFERENCES = Path.home() / ".claude" / "skills" / "tailor" / "references"
@@ -38,48 +39,78 @@ CLAUDE_TIMEOUT = 300
 # The skill and the references it names, in the order the skill introduces them.
 SKILL_FILES = (SKILL_DIR / "SKILL.md", REFERENCES / "profile.md", REFERENCES / "projects.md", REFERENCES / "style.md")
 
-GERMAN_PLACES = [c.lower() for c in REGION_TIERS[0]] + ["germany", "deutschland", "münchen", "köln", "nürnberg", "frankfurt am main"]
+GERMAN_PLACES = [c.lower() for c in REGIONS["Germany"]] + ["germany", "deutschland", "münchen", "köln", "nürnberg", "frankfurt am main"]
 
-# Time zone per place, matched as a substring of the founder's location (first match wins),
+BAY_AREA = ("san francisco", "sf", "bay area", "silicon valley", "palo alto", "mountain view", "menlo park", "redwood city", "sunnyvale",
+            "santa clara", "san jose", "cupertino", "san mateo", "burlingame", "foster city", "los altos", "stanford", "berkeley",
+            "oakland", "emeryville", "fremont")
+# Time zone per place, matched as whole words in the founder's location (first match wins),
 # then by the address or website country domain. Unknown places default to Berlin.
 PLACE_TZ = [
+    (BAY_AREA, "America/Los_Angeles"),
     (("germany", "deutschland", "berlin", "munich", "münchen", "hamburg", "frankfurt", "cologne", "köln", "stuttgart",
       "düsseldorf", "leipzig", "karlsruhe", "dresden", "aachen", "nuremberg", "nürnberg"), "Europe/Berlin"),
-    (("london", "united kingdom", " uk", "england", "scotland"), "Europe/London"),
+    (("london", "united kingdom", "uk", "england", "scotland"), "Europe/London"),
     (("dublin", "ireland"), "Europe/Dublin"), (("lisbon", "portugal"), "Europe/Lisbon"),
     (("paris", "france"), "Europe/Paris"), (("amsterdam", "netherlands"), "Europe/Amsterdam"),
-    (("brussels", "belgium"), "Europe/Brussels"), (("zurich", "zürich", "switzerland"), "Europe/Zurich"),
+    (("brussels", "belgium"), "Europe/Brussels"), (("zurich", "zürich", "switzerland", "schweiz"), "Europe/Zurich"),
+    (("luxembourg",), "Europe/Luxembourg"),
     (("vienna", "wien", "austria"), "Europe/Vienna"), (("madrid", "barcelona", "spain"), "Europe/Madrid"),
-    (("milan", "italy"), "Europe/Rome"), (("copenhagen", "denmark"), "Europe/Copenhagen"),
+    (("milan", "milano", "italy", "italia"), "Europe/Rome"), (("copenhagen", "denmark"), "Europe/Copenhagen"),
     (("stockholm", "sweden"), "Europe/Stockholm"), (("oslo", "norway"), "Europe/Oslo"),
-    (("helsinki", "finland"), "Europe/Helsinki"), (("tallinn", "estonia"), "Europe/Tallinn"),
-    (("warsaw", "poland"), "Europe/Warsaw"), (("prague", "czech"), "Europe/Prague"),
-    (("san francisco", "bay area", "palo alto", "los angeles", "seattle", "california"), "America/Los_Angeles"),
+    (("helsinki", "finland"), "Europe/Helsinki"), (("tallinn", "tartu", "estonia"), "Europe/Tallinn"),
+    (("latvia",), "Europe/Riga"), (("lithuania",), "Europe/Vilnius"),
+    (("warsaw", "poland"), "Europe/Warsaw"), (("prague", "praha", "brno", "czech", "czechia"), "Europe/Prague"),
+    (("slovakia",), "Europe/Bratislava"), (("hungary",), "Europe/Budapest"), (("romania",), "Europe/Bucharest"),
+    (("bulgaria",), "Europe/Sofia"), (("greece",), "Europe/Athens"), (("croatia",), "Europe/Zagreb"),
+    (("slovenia",), "Europe/Ljubljana"), (("serbia",), "Europe/Belgrade"), (("ukraine",), "Europe/Kyiv"),
+    (("los angeles", "seattle", "california"), "America/Los_Angeles"),
     (("new york", "boston", "toronto", "miami"), "America/New_York"), (("austin", "texas", "chicago"), "America/Chicago"),
     (("mexico",), "America/Mexico_City"), (("são paulo", "sao paulo", "brazil"), "America/Sao_Paulo"),
-    (("bangalore", "bengaluru", "india", "mumbai", "delhi", "hyderabad"), "Asia/Kolkata"),
+    (("india", "bengaluru", *(c.lower() for c in REGIONS["India"])), "Asia/Kolkata"),
     (("singapore",), "Asia/Singapore"), (("tel aviv", "israel"), "Asia/Jerusalem"), (("dubai", "uae"), "Asia/Dubai"),
     (("lagos", "nigeria"), "Africa/Lagos"), (("nairobi", "kenya"), "Africa/Nairobi"),
     (("cape town", "south africa"), "Africa/Johannesburg"), (("sydney", "australia"), "Australia/Sydney"),
     (("tokyo", "japan"), "Asia/Tokyo"), (("seoul", "korea"), "Asia/Seoul"), (("jakarta", "indonesia"), "Asia/Jakarta"),
 ]
+PLACE_TZ_RE = [(re.compile(rf"\b(?:{'|'.join(places)})\b"), tz) for places, tz in PLACE_TZ]
+BAY_AREA_RE = PLACE_TZ_RE[0][0]
 TLD_TZ = {"de": "Europe/Berlin", "at": "Europe/Vienna", "ch": "Europe/Zurich", "uk": "Europe/London", "fr": "Europe/Paris",
           "nl": "Europe/Amsterdam", "es": "Europe/Madrid", "it": "Europe/Rome", "se": "Europe/Stockholm", "in": "Asia/Kolkata",
-          "sg": "Asia/Singapore", "il": "Asia/Jerusalem", "jp": "Asia/Tokyo", "br": "America/Sao_Paulo", "ca": "America/Toronto"}
+          "sg": "Asia/Singapore", "il": "Asia/Jerusalem", "jp": "Asia/Tokyo", "br": "America/Sao_Paulo", "ca": "America/Toronto",
+          "be": "Europe/Brussels", "dk": "Europe/Copenhagen", "no": "Europe/Oslo", "fi": "Europe/Helsinki", "ee": "Europe/Tallinn",
+          "pl": "Europe/Warsaw", "cz": "Europe/Prague", "ie": "Europe/Dublin", "pt": "Europe/Lisbon"}
 # Send window in the recipient's local time, Monday to Friday; slots every SLOT_MINUTES.
 MORNING_START, MORNING_END, SLOT_MINUTES, HORIZON_DAYS = (8, 0), (11, 0), 5, 3
 
 
-def tz_for(f: Founder) -> str:
-    loc = f" {(f.location or '').lower()}"
-    for places, tz in PLACE_TZ:
-        if any(p in loc for p in places):
+def known_tz(f: Founder) -> str | None:
+    """The founder's time zone, or None when neither the location nor a country domain tells it."""
+    loc = (f.location or "").lower()
+    for places, tz in PLACE_TZ_RE:
+        if places.search(loc):
             return tz
     for host in (f.email.split("@")[-1], domain(f.company_website or "")):
         tld = host.rsplit(".", 1)[-1] if host else ""
         if tld in TLD_TZ:
             return TLD_TZ[tld]
-    return "Europe/Berlin"
+    return None
+
+
+def tz_for(f: Founder) -> str:
+    return known_tz(f) or "Europe/Berlin"
+
+
+def region_for(f: Founder) -> str:
+    """The REGION_RANK region a founder belongs to; "Other" when it is elsewhere or unknown."""
+    if BAY_AREA_RE.search((f.location or "").lower()):
+        return "Bay Area"
+    tz = known_tz(f) or ""
+    if tz == "Europe/Berlin":
+        return "Germany"
+    if tz == "Asia/Kolkata":
+        return "India"
+    return "Europe" if tz.startswith("Europe/") else "Other"
 
 
 # Shared inboxes that never belong to a job or collaboration enquiry.
@@ -332,15 +363,21 @@ class Outreacher:
                f"(o.decision='error' AND o.at < strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-{ERROR_RETRY_HOURS} hours')))")
 
     def pending(self, limit: int) -> list[Founder]:
+        """Founders to email next: by region rank, then personal addresses, then newest. Retries come last."""
         rows = self.store.db.execute(
-            f"SELECT f.* {self.PENDING} ORDER BY o.founder_id IS NOT NULL, f.email_type='personal' DESC, f.id DESC LIMIT ?",
-            (limit,),
-        )
-        return [Store._row(r) for r in rows]
+            f"SELECT f.*, o.founder_id IS NOT NULL AS retry {self.PENDING} ORDER BY f.email_type='personal' DESC, f.id DESC")
+        queue = []
+        for r in rows:
+            d = dict(r)
+            retry = d.pop("retry")
+            f = Store._row(d)
+            queue.append((retry, REGION_RANK[region_for(f)], f))
+        queue.sort(key=lambda q: q[:2])  # stable, so the SQL order holds within a rank
+        return [f for _, _, f in queue[:limit]]
 
-    def backlog(self) -> int:
-        """Founders with an address that no email has been drafted for yet."""
-        return self.store.db.execute(f"SELECT count(*) {self.PENDING}").fetchone()[0]
+    def backlog(self) -> Counter[str]:
+        """Founders per region with an address that no email has been drafted for yet."""
+        return Counter(region_for(Store._row(r)) for r in self.store.db.execute(f"SELECT f.* {self.PENDING}"))
 
     def founder(self, founder_id: int) -> Founder | None:
         r = self.store.db.execute("SELECT * FROM founders WHERE id=?", (founder_id,)).fetchone()
@@ -512,7 +549,7 @@ class Outreacher:
         for f in self.pending(limit if limit is not None else self.daily_limit):
             r = await self.process(f, send=True)
             if r.decision == "deferred":
-                self.log(f"outreach paused: {r.reason}; {self.backlog()} founders wait for free slots")
+                self.log(f"outreach paused: {r.reason}; {self.backlog().total()} founders wait for free slots")
                 break
             if r.decision == "login_required":
                 # Report it once; later runs stay quiet until a draft succeeds again.
