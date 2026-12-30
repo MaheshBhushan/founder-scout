@@ -4,7 +4,9 @@ Drafting runs `claude -p` in one tool-less turn. The outreach skill's SKILL.md a
 the tailor references it names are read from disk on every draft and sent as the
 system prompt, so the bot never drifts from them and the identical prefix is cached.
 The skill files are long, so this single cached turn replaces a multi-turn tool loop.
-German companies get a working-student pitch; everyone else a remote-role pitch.
+The Gemini Decisions API picks what each email asks for: freelance work, a working-student
+job, an internship or a full-time role. When it is unsure or unreachable, German companies
+get a working-student pitch and everyone else a remote-role pitch.
 When no project in the catalog fits the company, the email falls back to
 Mahesh's habit of learning a field from first principles.
 """
@@ -134,6 +136,49 @@ TRACKS = {
         "tied to what they build; do not use the stock phrase \"remote engineer or intern working from Germany\". "
         "Do not claim work authorisation in their country."
     ),
+    "freelance": (
+        "Track: FREELANCE. The ask is whether they have a piece of project work Mahesh could take on as a freelancer, or a "
+        "short call about it. He works remotely, so their location does not matter. Name one bounded thing he could build for "
+        "them that follows from the page text (for example a website, a shop feature, an automation, an integration or an AI "
+        "prototype), and back it with one catalog project that shows he can. This replaces the learn-their-domain fallback: "
+        "offer something useful to them. Do not ask for a job. Introduce him as a master's student who builds software and "
+        "offer the work as a freelance project; never say he is, or already works as, a freelancer. Do not state prices, past clients, a registered business or "
+        "a permit, and do not criticise what they have today."
+    ),
+    "internship": (
+        "Track: INTERNSHIP. The ask is whether they take interns, or a short call about it. Mahesh is enrolled in a master's "
+        "programme until September 2027. Do not call the internship mandatory and do not claim that a permit covers it."
+    ),
+    "full_time": (
+        "Track: FULL-TIME. The ask is whether they could see a place for Mahesh on the team as a full-time engineer after his "
+        "master's ends in September 2027, or a short call about it. State that date. Do not claim he is available full-time "
+        "before it."
+    ),
+}
+# Added to the internship and full-time tracks for companies outside Germany.
+ABROAD = " The company is outside Germany: he lives in Germany and can work remotely. Do not claim work authorisation in their country."
+
+DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
+# Below this the pick is close to a coin toss between two tracks, so the default track is the safer ask.
+MIN_ROUTE_CONFIDENCE = 0.6
+ROUTES = {
+    "freelance": (
+        "A small business, agency, consultancy, solo founder or very early company where a bounded piece of outside work fits "
+        "better than a hire: a website, an online shop, an automation, an integration, an AI prototype. Software is not its core "
+        "product, or the page says it uses freelancers, contractors or partners."
+    ),
+    "working_student": (
+        "A company with an engineering, data or research team that could take a student part-time alongside studies for ongoing "
+        "work, and nothing on the page points to internships or open full-time engineering roles."
+    ),
+    "internship": (
+        "The page mentions internships, theses, student or graduate programmes, or research placements, or the company is a "
+        "research lab or deep-tech team where a fixed-term project placement fits."
+    ),
+    "full_time": (
+        "The page shows active hiring for permanent engineering, data or AI roles, or a funded, growing software company "
+        "building its core engineering team."
+    ),
 }
 
 # Added for department heads and employees: they cannot hire Mahesh themselves, but they can refer him.
@@ -164,7 +209,7 @@ TASK = """Draft one outreach email from Mahesh Koduri to a founder, department h
 
 You only draft. Do not run send.py, do not post to the tracker, do not fetch pages or browse: the recipient details and page text arrive as the user message and are the only evidence about the recipient. Return the JSON object described by the output schema.
 
-The track (working student or remote) is given at the top of the recipient details. A REFERRAL ask below the track replaces the hiring ask for non-founders.
+The track (freelance, working student, internship, full-time or remote) is given at the top of the recipient details. A REFERRAL ask below the track replaces the hiring ask for non-founders.
 
 Project fit:
 - Read what the company builds. Pick one or two projects from projects.md (exact names from the `### name — Language` headings) whose subject matter genuinely overlaps with it, and set fit="project".
@@ -202,12 +247,18 @@ def system_prompt() -> str:
 
 
 def track_for(f: Founder) -> str:
+    """The default track, used when the router has no confident pick."""
     loc = (f.location or "").lower()
     if any(p in loc for p in GERMAN_PLACES):
         return "working_student"
     if not loc and f.company_website and domain(f.company_website).endswith(".de"):
         return "working_student"
     return "remote"
+
+
+def track_text(f: Founder, track: str) -> str:
+    abroad = track in ("internship", "full_time") and track_for(f) == "remote"
+    return TRACKS[track] + (ABROAD if abroad else "")
 
 
 def ask_for(f: Founder) -> str:
@@ -303,6 +354,7 @@ class Outreacher:
         self.daily_limit = int(os.environ.get("OUTREACH_DAILY_LIMIT", "30"))
         self.tracker_url = tracker_setting("TAILOR_TRACKER_URL", "url")
         self.tracker_token = tracker_setting("TAILOR_TRACKER_TOKEN", "token")
+        self.decision_key = os.environ.get("GEMINI_DECISION_API_KEY", "")
         store.db.execute(
             "CREATE TABLE IF NOT EXISTS outreach (founder_id INTEGER PRIMARY KEY, track TEXT, decision TEXT, reason TEXT, "
             "fit TEXT, projects TEXT, subject TEXT, body TEXT, url TEXT, at TEXT)"
@@ -393,10 +445,41 @@ class Outreacher:
 
     # ---------- pipeline ----------
 
+    async def route(self, f: Founder, page_text: str) -> str:
+        """The track that fits this company, or the default track when the pick is unsure or the API fails."""
+        default = track_for(f)
+        if not self.decision_key:
+            return default
+        routes = dict(ROUTES)
+        if default != "working_student":
+            del routes["working_student"]  # a Werkstudent job needs a German employer
+        if f.kind != "founder":
+            del routes["freelance"]  # these contacts get a referral ask, which needs a role to refer to
+        try:
+            r = await self.scout.http.post(DECISIONS_URL, headers={"x-goog-api-key": self.decision_key}, timeout=20, json={
+                "model": "gemini-decision-1",
+                "input": f"Company: {f.company}\nDescription: {f.company_description}\nRecipient: {f.name}, {f.role}\n"
+                         f"Location: {f.location}\n\nPage text:\n{page_text[:4000]}",
+                "questions": {"route": {
+                    "type": "choice",
+                    "instructions": "A software and AI engineer, currently a master's student, wants to write to this company. "
+                                    "Which kind of engagement should he propose?",
+                    "criteria": routes,
+                }},
+            })
+            r.raise_for_status()
+            answer = r.json()["answers"]["route"]
+        except httpx.HTTPError as e:
+            self.log(f"routing failed for {f.name}, using {default}: {e!r}")
+            return default
+        track = answer["choice"] if answer["confidence"] >= MIN_ROUTE_CONFIDENCE else default
+        self.log(f"routed {f.company or f.name}: {answer['choice']} {answer['confidence']:.2f} -> {track}")
+        return track
+
     async def draft(self, f: Founder, page_text: str, track: str) -> dict:
         catalog_names = project_names((REFERENCES / "projects.md").read_text())
         details = (
-            f"{TRACKS[track]}{ask_for(f)}\n\n"
+            f"{track_text(f, track)}{ask_for(f)}\n\n"
             f"Recipient: {f.name}, {f.role} at {f.company or 'unknown company'}\n"
             f"Location: {f.location or 'unknown'}\nCompany website: {f.company_website or 'unknown'}\n"
             f"Email: {f.email} (listed on {f.email_source})\n"
@@ -441,6 +524,7 @@ class Outreacher:
         text = data.get("markdown") or ""
         if f.email.lower() not in page_emails(text):
             return Result(f, track, "skipped", "address no longer on its source page"), None
+        track = await self.route(f, text)
         d = await self.draft(f, text, track)
         if d["skip"]:
             return Result(f, track, "skipped", d["skip_reason"]), None

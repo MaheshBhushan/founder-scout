@@ -52,7 +52,7 @@ DECISION_LABEL = {
 def outreach_embed(r: Result, full: bool = False) -> discord.Embed:
     label, color = DECISION_LABEL.get(r.decision, (r.decision, 0x95A5A6))
     f = r.founder
-    track = "Working student" if r.track == "working_student" else "Remote"
+    track = r.track.replace("_", " ").capitalize()
     if f.kind in ("department_head", "employee"):
         track += " · referral"
     e = discord.Embed(title=f"✉ {f.name} — {f.company or f.role}"[:256], url=r.url or None, color=color,
