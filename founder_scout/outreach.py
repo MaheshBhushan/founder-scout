@@ -33,7 +33,7 @@ REFERENCES = Path.home() / ".claude" / "skills" / "tailor" / "references"
 TRACKER_CONFIG = Path.home() / ".config" / "tailor-tracker"
 STENCIL_URL = "https://cloud.stencil.so/v1/chat/completions"
 DRAFT_MODEL = os.environ.get("DRAFT_MODEL", "deepseek/deepseek-v4.1-flash")
-DRAFT_EFFORT = os.environ.get("DRAFT_EFFORT", "high")  # low, high or max
+DRAFT_EFFORT = os.environ.get("DRAFT_EFFORT", "low")  # low, high or max
 DRAFT_TIMEOUT = 300
 # The skill and the references it names, in the order the skill introduces them.
 SKILL_FILES = (SKILL_DIR / "SKILL.md", REFERENCES / "profile.md", REFERENCES / "projects.md", REFERENCES / "style.md")
@@ -217,6 +217,9 @@ Hard rules:
 - Body 60 to 120 words, plain text, paragraphs separated by a blank line, ending with a short opt-out line. Do NOT write a closing name, phone number, signature or any links: a fixed signature with Portfolio, LinkedIn and GitHub links is appended automatically. This overrides the skill's closing rule.
 - No links or URLs in the body. No attachments.
 - Set skip=true (with skip_reason) if the page gives you nothing specific to say about why this person, or the person does not work at the company.
+- Set skip=true if the page says the company has closed, was wound down or is insolvent, or that the person has left it.
+- Never guess how the company works today. Do not say or imply that something is manual, slow, missing or broken unless the page says so. Say what the idea would do for them.
+- Describe an idea for them in words a shop owner would use: what it does and who uses it, not how it is built. No terms such as "deterministic", "rule layer", "append-only" or "pipeline" in that sentence. Technical detail belongs only in the sentence about Mahesh's own project, and only when the recipient is technical.
 - why_them: one sentence naming the specific thing from their page the email refers to.
 - purpose: one internal line for the dashboard, e.g. "Working-student enquiry; fits vektordb (vector search)".
 
