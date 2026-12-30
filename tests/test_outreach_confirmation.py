@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from founder_scout.outreach import Outreacher, Result
+from founder_scout.outreach import KeyRejected, Outreacher, Result
 from founder_scout.scout import Founder, Store
 
 
@@ -61,19 +61,16 @@ class OutreachConfirmationTest(OutreachTestBase):
         self.assertEqual([p["send"] for p in self.posted], [True])
 
 
-class LoginFailureTest(OutreachTestBase):
-    """An expired claude login must not burn founders or pause outreach as a usage limit."""
-
-    LOGIN_ERROR = ("claude exited 1: Failed to authenticate: this login reached its time limit and cannot be renewed. "
-                   "Run `claude auth login` to sign in again")
+class KeyRejectedTest(OutreachTestBase):
+    """A rejected model key must not burn founders or pause outreach as a usage limit."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.login_ok = False
+        self.key_ok = False
 
         async def prepare(f, send):
-            if not self.login_ok:
-                raise RuntimeError(self.LOGIN_ERROR)
+            if not self.key_ok:
+                raise KeyRejected("model HTTP 401")
             return Result(f, "remote", "preview", "why", "Subject", "Body"), {"send": send}
 
         self.out.prepare = prepare  # type: ignore[method-assign]
@@ -84,18 +81,18 @@ class LoginFailureTest(OutreachTestBase):
 
     def test_founder_stays_pending_and_outreach_is_not_paused(self) -> None:
         r = self.run_process(send=True)
-        self.assertEqual(r.decision, "login_required")
+        self.assertEqual(r.decision, "key_rejected")
         self.assertIsNone(self.out.store.db.execute("SELECT 1 FROM outreach WHERE founder_id=7").fetchone())
         self.run_outreach()
         self.assertIsNone(self.out.paused_until())
 
     def test_alert_posts_once_until_a_draft_succeeds(self) -> None:
-        self.assertEqual([r.decision for r in self.run_outreach()], ["login_required"])
+        self.assertEqual([r.decision for r in self.run_outreach()], ["key_rejected"])
         self.assertEqual(self.run_outreach(), [])
-        self.login_ok = True
+        self.key_ok = True
         self.assertEqual([r.decision for r in self.run_outreach()], ["queued"])
-        self.login_ok = False
-        self.assertEqual([r.decision for r in self.run_outreach()], ["login_required"])
+        self.key_ok = False
+        self.assertEqual([r.decision for r in self.run_outreach()], ["key_rejected"])
 
 
 if __name__ == "__main__":

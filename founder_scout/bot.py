@@ -45,7 +45,8 @@ DECISION_LABEL = {
     "queued": ("scheduled", 0x2ECC71), "preview": ("preview, not sent", 0x3498DB), "draft_requested": ("saved as draft", 0xF1C40F),
     "missing_evidence": ("draft: address not verified", 0xF1C40F), "auto_send_off": ("draft: auto-send off", 0xF1C40F),
     "cancelled": ("cancelled, not sent", 0x95A5A6), "already_contacted": ("already contacted", 0x95A5A6), "skipped": ("skipped", 0x95A5A6), "error": ("error", 0xE74C3C),
-    "login_required": ("Claude login expired; outreach waits, founder kept pending", 0xE74C3C),
+    "key_rejected": ("model key rejected; outreach waits, founder kept pending", 0xE74C3C),
+    "limit_reached": ("model usage limit reached; outreach waits, founder kept pending", 0xF1C40F),
 }
 
 
@@ -208,21 +209,21 @@ class FounderBot(discord.Client):
         return results
 
     def schedule_limit_retry(self) -> None:
-        """After a Claude usage limit, run the pending backlog again a minute after it resets."""
+        """After a model usage limit, run the pending backlog again a minute after it resets."""
         until = self.outreach.paused_until()
         if not until or not self.outreach_auto or (self.retry_task and not self.retry_task.done()):
             return
 
         async def retry() -> None:
             await asyncio.sleep((until - datetime.now(timezone.utc)).total_seconds() + 60)
-            log.info("claude usage limit reset; retrying pending outreach")
+            log.info("model usage limit reset; retrying pending outreach")
             try:
                 channel = self.get_channel(self.channel_id) or await self.fetch_channel(self.channel_id)
                 await self.outreach_and_post(channel)
             except Exception:
                 log.exception("outreach retry after usage limit failed")
 
-        log.info("claude usage limit hit; retrying outreach after %s", until.isoformat())
+        log.info("model usage limit hit; retrying outreach after %s", until.isoformat())
         self.retry_task = asyncio.create_task(retry())
 
     @tasks.loop(minutes=60)

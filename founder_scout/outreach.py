@@ -1,9 +1,9 @@
-"""Outreach stage: draft an email per founder with Claude Code and queue it in the tailor tracker.
+"""Outreach stage: draft an email per founder with DeepSeek and queue it in the tailor tracker.
 
-Drafting runs `claude -p` in one tool-less turn. The outreach skill's SKILL.md and
-the tailor references it names are read from disk on every draft and sent as the
-system prompt, so the bot never drifts from them and the identical prefix is cached.
-The skill files are long, so this single cached turn replaces a multi-turn tool loop.
+Drafting is one call to DeepSeek through Stencil Cloud (the omp pass): it comes up with the
+idea and writes the email. The outreach skill's SKILL.md and the tailor references it names
+are read from disk on every draft and sent as the system prompt, so the bot never drifts
+from them and the identical prefix is cached.
 The Gemini Decisions API picks what each email asks for: freelance work, a working-student
 job, an internship or a full-time role. When it is unsure or unreachable, German companies
 get a working-student pitch and everyone else a remote-role pitch.
@@ -13,13 +13,10 @@ Mahesh's habit of learning a field from first principles.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import re
-import shutil
 import sqlite3
-import tempfile
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -34,10 +31,10 @@ from .scout import REGION_RANK, REGIONS, Founder, Scout, Store, domain, page_ema
 SKILL_DIR = Path.home() / ".claude" / "skills" / "outreach"
 REFERENCES = Path.home() / ".claude" / "skills" / "tailor" / "references"
 TRACKER_CONFIG = Path.home() / ".config" / "tailor-tracker"
-CLAUDE_BIN = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
-CLAUDE_EFFORT = os.environ.get("CLAUDE_EFFORT", "low")
-CLAUDE_TIMEOUT = 300
+STENCIL_URL = "https://cloud.stencil.so/v1/chat/completions"
+DRAFT_MODEL = os.environ.get("DRAFT_MODEL", "deepseek/deepseek-v4.1-flash")
+DRAFT_EFFORT = os.environ.get("DRAFT_EFFORT", "high")  # low, high or max
+DRAFT_TIMEOUT = 300
 # The skill and the references it names, in the order the skill introduces them.
 SKILL_FILES = (SKILL_DIR / "SKILL.md", REFERENCES / "profile.md", REFERENCES / "projects.md", REFERENCES / "style.md")
 
@@ -305,45 +302,16 @@ class Result:
     tz: str = ""
 
 
-# Messages claude prints when its login expired or is missing. These are not usage limits:
-# 'this login reached its time limit' contains "limit" but never resets on its own.
-LOGIN_MARKERS = ("Failed to authenticate", "Not logged in", "claude auth login", "setup-token")
+class KeyRejected(RuntimeError):
+    """The model key is missing, invalid, or its plan is not active. It does not recover on its own."""
 
 
-def login_failed(reason: str) -> bool:
-    """True when claude failed because it needs a new login."""
-    return "claude" in reason and any(m in reason for m in LOGIN_MARKERS)
+class LimitReached(RuntimeError):
+    """The plan's usage limit is spent until ``until``."""
 
-
-RESET_RE = re.compile(r"resets (?:(\w{3} \d{1,2}),? )?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([^)]+)\)", re.I)
-
-
-def limit_reset(reason: str, now: datetime | None = None) -> datetime | None:
-    """When a Claude usage limit lifts, from 'session limit · resets 4:10pm (Europe/Berlin)'.
-
-    None when the reason is not a usage limit. An unparseable reset time falls back to one hour.
-    """
-    if "claude" not in reason or "limit" not in reason or login_failed(reason):
-        return None
-    now = now or datetime.now(timezone.utc)
-    m = RESET_RE.search(reason)
-    if not m:
-        return now + timedelta(hours=1)
-    day, hour, minute, ampm, tz = m.groups()
-    try:
-        zone = ZoneInfo(tz)
-    except Exception:
-        return now + timedelta(hours=1)
-    hour = int(hour) % 12 + (12 if ampm.lower() == "pm" else 0)
-    local = now.astimezone(zone)
-    if day:
-        d = datetime.strptime(f"{day} {local.year}", "%b %d %Y").date()
-    else:
-        d = local.date()
-    t = datetime(d.year, d.month, d.day, hour, int(minute or 0), tzinfo=zone)
-    if t <= local:
-        t += timedelta(days=1)
-    return t.astimezone(timezone.utc)
+    def __init__(self, until: datetime):
+        super().__init__(f"model usage limit reached until {until:%Y-%m-%d %H:%M} UTC")
+        self.until = until
 
 
 class Outreacher:
@@ -355,6 +323,7 @@ class Outreacher:
         self.tracker_url = tracker_setting("TAILOR_TRACKER_URL", "url")
         self.tracker_token = tracker_setting("TAILOR_TRACKER_TOKEN", "token")
         self.decision_key = os.environ.get("GEMINI_DECISION_API_KEY", "")
+        self.stencil_key = tracker_setting("STENCIL_API_KEY", "stencil-key")
         store.db.execute(
             "CREATE TABLE IF NOT EXISTS outreach (founder_id INTEGER PRIMARY KEY, track TEXT, decision TEXT, reason TEXT, "
             "fit TEXT, projects TEXT, subject TEXT, body TEXT, url TEXT, at TEXT)"
@@ -397,7 +366,7 @@ class Outreacher:
         return None
 
     def paused_until(self) -> datetime | None:
-        """The time a hit Claude usage limit lifts, while it is still in the future."""
+        """The time a hit model usage limit lifts, while it is still in the future."""
         v = self.store.get("outreach_paused_until", "")
         t = datetime.fromisoformat(v) if v else None
         return t if t and t > datetime.now(timezone.utc) else None
@@ -476,6 +445,35 @@ class Outreacher:
         self.log(f"routed {f.company or f.name}: {answer['choice']} {answer['confidence']:.2f} -> {track}")
         return track
 
+    async def complete(self, system: str, user: str) -> dict:
+        """One model turn that returns an object matching DRAFT_SCHEMA."""
+        if not self.stencil_key:
+            raise KeyRejected("no model key: set STENCIL_API_KEY or ~/.config/tailor-tracker/stencil-key")
+        r = await self.scout.http.post(
+            STENCIL_URL, timeout=DRAFT_TIMEOUT,
+            headers={"authorization": f"Bearer {self.stencil_key}", "user-agent": "founder-scout/1"},
+            json={
+                "model": DRAFT_MODEL,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "reasoning_effort": DRAFT_EFFORT,
+                "max_tokens": 16000,  # reasoning counts towards it
+                "response_format": {"type": "json_schema", "json_schema": {"name": "draft", "strict": True, "schema": DRAFT_SCHEMA}},
+            },
+        )
+        if r.status_code in (401, 402, 403):
+            raise KeyRejected(f"model HTTP {r.status_code}: {r.text[:200]}")
+        if r.status_code == 429:
+            wait = r.headers.get("retry-after", "")
+            raise LimitReached(datetime.now(timezone.utc) + timedelta(seconds=int(wait) if wait.isdigit() else 3600))
+        r.raise_for_status()
+        choice = r.json()["choices"][0]
+        if choice["finish_reason"] != "stop":
+            raise RuntimeError(f"model stopped early: {choice['finish_reason']}")
+        d = json.loads(choice["message"]["content"])
+        if missing := set(DRAFT_SCHEMA["required"]) - d.keys():
+            raise RuntimeError(f"model left out {', '.join(sorted(missing))}")
+        return d
+
     async def draft(self, f: Founder, page_text: str, track: str) -> dict:
         catalog_names = project_names((REFERENCES / "projects.md").read_text())
         details = (
@@ -486,32 +484,7 @@ class Outreacher:
             f"Company description (from scraping): {f.company_description}\nBio: {f.bio}\n\n"
             f"=== PAGE TEXT from {f.email_source} ===\n{page_text[:12000]}"
         )
-        # One turn, no tools: the skill and references arrive as the system prompt, so the
-        # model never spends turns reading files and the identical prefix is cached across drafts.
-        with tempfile.TemporaryDirectory(prefix="founder-scout-draft-") as tmp:
-            system = Path(tmp) / "system.md"
-            system.write_text(system_prompt())
-            proc = await asyncio.create_subprocess_exec(
-                CLAUDE_BIN, "-p", "--output-format", "json", "--json-schema", json.dumps(DRAFT_SCHEMA),
-                "--system-prompt-file", str(system), "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-                "--model", CLAUDE_MODEL, "--effort", CLAUDE_EFFORT, "--no-session-persistence",
-                # An empty directory, so no CLAUDE.md is discovered into the prompt.
-                cwd=tmp,
-                # Drop any API key so claude uses the claude.ai login instead.
-                env={k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"},
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                out, err = await asyncio.wait_for(proc.communicate(details.encode()), CLAUDE_TIMEOUT)
-            except asyncio.TimeoutError:
-                proc.kill()
-                raise RuntimeError("claude timed out")
-        res = json.loads(out) if out.strip() else {}
-        # Newer CLIs print a list of events; the final one is the result.
-        res = res[-1] if isinstance(res, list) and res else res
-        d = None if proc.returncode or res.get("is_error") else res.get("structured_output")
-        if not d:
-            raise RuntimeError(f"claude exited {proc.returncode}: {res.get('result') or err.decode(errors='replace')[-300:]}")
+        d = await self.complete(system_prompt(), details)
         d["projects"] = [p for p in d["projects"] if p in catalog_names]
         if d["fit"] == "project" and not d["projects"]:
             d["fit"] = "fallback"
@@ -612,13 +585,15 @@ class Outreacher:
                 payload["send_at"] = result.send_at = slot.isoformat(timespec="seconds")
             if payload and not dry_run:
                 result.decision, result.url = await self.post(payload)
+        except (KeyRejected, LimitReached) as e:
+            # Not the founder's fault: record nothing, so they stay pending at the head of the queue.
+            if isinstance(e, LimitReached):
+                self.store.set("outreach_paused_until", e.until.isoformat())
+            decision = "limit_reached" if isinstance(e, LimitReached) else "key_rejected"
+            self.log(f"outreach {f.name} <{f.email}>: {e}; founder kept pending")
+            return Result(f, track_for(f), decision, str(e)[:300])
         except (httpx.HTTPError, RuntimeError, json.JSONDecodeError, sqlite3.Error) as e:
-            result = Result(f, track_for(f), "error", str(e)[:300])
-            if login_failed(result.reason):
-                # Not the founder's fault: record nothing, so they stay pending at the head of the queue.
-                result.decision = "login_required"
-                self.log(f"outreach {f.name} <{f.email}>: claude login required; founder kept pending")
-                return result
+            result = Result(f, track_for(f), "error", (str(e) or repr(e))[:300])
         if not dry_run:
             self.record(result)
         when = f" at {datetime.fromisoformat(result.send_at).astimezone(ZoneInfo(tz)):%a %H:%M} {tz}" if result.send_at else ""
@@ -635,18 +610,15 @@ class Outreacher:
             if r.decision == "deferred":
                 self.log(f"outreach paused: {r.reason}; {self.backlog().total()} founders wait for free slots")
                 break
-            if r.decision == "login_required":
+            if r.decision == "key_rejected":
                 # Report it once; later runs stay quiet until a draft succeeds again.
-                if not self.store.get("outreach_login_required"):
-                    self.store.set("outreach_login_required", r.reason)
+                if not self.store.get("outreach_key_rejected"):
+                    self.store.set("outreach_key_rejected", r.reason)
                     results.append(r)
                 break
-            if r.decision in ("queued", "draft_requested") and self.store.get("outreach_login_required"):
-                self.store.set("outreach_login_required", "")
+            if r.decision in ("queued", "draft_requested") and self.store.get("outreach_key_rejected"):
+                self.store.set("outreach_key_rejected", "")
             results.append(r)
-            reset = limit_reset(r.reason) if r.decision == "error" else None
-            if reset:
-                # Claude usage limit: the rest stay pending until it lifts.
-                self.store.set("outreach_paused_until", reset.isoformat())
+            if r.decision == "limit_reached":
                 break
         return results

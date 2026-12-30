@@ -35,7 +35,7 @@ The CLI covers the same steps without Discord: `uv run founder-scout run "climat
 
 ## Outreach
 
-The bot never sends an LLM-drafted email without a human reading it first. Batch and automatic runs only create drafts in the tailor tracker (`/api/outreach` with `send: false`) for review on its dashboard; `/outreach_send` shows the draft and queues it only after you press **Send**. Automatic drafting after each scouting run is off by default (`/outreach_auto enabled:true` turns it on). It drafts each email with `claude -p` and the outreach skill (`~/.claude/skills/outreach/SKILL.md` and the tailor references), with read-only tools, so the bot and the skill share one set of rules. Set `CLAUDE_BIN` if `claude` is not on the service's `PATH`, and `CLAUDE_EFFORT` to change the effort level (default `medium`).
+The bot never sends an LLM-drafted email without a human reading it first. Batch and automatic runs only create drafts in the tailor tracker (`/api/outreach` with `send: false`) for review on its dashboard; `/outreach_send` shows the draft and queues it only after you press **Send**. Automatic drafting after each scouting run is off by default (`/outreach_auto enabled:true` turns it on). DeepSeek V4.1 Flash comes up with the idea and writes each email in one call through Stencil Cloud (the omp pass). It gets the outreach skill (`~/.claude/skills/outreach/SKILL.md` and the tailor references) as its instructions, so the bot and the skill share one set of rules. Put the `sk-omp-` key in `~/.config/tailor-tracker/stencil-key` or `STENCIL_API_KEY`. Set `DRAFT_MODEL` and `DRAFT_EFFORT` (default `high`) to change the model.
 
 - **Track:** the Gemini Decisions API reads the company's page and picks a freelance offer, a working-student enquiry (German companies only), an internship enquiry or a full-time enquiry. Department heads and employees never get the freelance offer. When its confidence is below 0.6, the API fails, or `GEMINI_DECISION_API_KEY` is unset, companies in Germany get a working-student enquiry and everyone else a remote-role enquiry. The track is part of the campaign name on the dashboard, for example `founder-scout-freelance`.
 - **Referrals:** department heads and employees get a referral ask. The email asks them to refer Mahesh or point him to the person who hires. It never asks them to hire him directly. These emails use the `founder-scout-<track>-referral` campaign.
@@ -66,7 +66,7 @@ uv run founder-scout contact-resolve contact.json
 uv run founder-scout contact-resolve contact.json --queue
 ```
 
-This command does not change automated discovery, invoke Claude Code, touch the founder
+This command does not change automated discovery, invoke the drafting model, touch the founder
 database, or send Gmail directly. Without `--queue`, it only contacts Reacher and
 prints JSON; an optional `outreach` produces a tracker-ready immediate-dispatch
 `payload`, not a send. Omit `outreach` for early contact research while application
